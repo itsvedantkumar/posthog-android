@@ -1192,7 +1192,8 @@ public class PostHogSurveysIntegration(
     }
 
     /**
-     * Mark a survey as seen and persist to disk
+     * Mark a survey as seen and persist to disk.
+     * The wait period runs from the show (see surveyShownCallback), so submit and dismiss don't move it.
      */
     private fun setSurveySeen(survey: Survey) {
         val key = getSurveySeenKey(survey)
@@ -1206,9 +1207,6 @@ public class PostHogSurveysIntegration(
             // Persist to disk immediately
             config.cachePreferences?.setValue(PostHogPreferences.SURVEY_SEEN, currentKeys)
         }
-
-        // Update last seen survey date
-        setLastSeenSurveyDate(config.dateProvider.currentDate())
     }
 
     // Wait Period Methods

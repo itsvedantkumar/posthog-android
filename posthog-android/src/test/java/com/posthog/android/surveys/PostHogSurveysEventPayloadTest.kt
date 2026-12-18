@@ -7,6 +7,7 @@ import com.posthog.PostHogBeforeSend
 import com.posthog.PostHogConfig
 import com.posthog.PostHogFake
 import com.posthog.PostHogInterface
+import com.posthog.internal.PostHogDateProvider
 import com.posthog.internal.PostHogMemoryPreferences
 import com.posthog.internal.PostHogNetworkStatus
 import com.posthog.internal.PostHogPreferences
@@ -38,10 +39,12 @@ internal class PostHogSurveysEventPayloadTest {
     private fun createIntegration(
         delegate: RecordingSurveyDelegate,
         preferences: PostHogPreferences = PostHogMemoryPreferences(),
+        clock: PostHogDateProvider? = null,
     ): Pair<PostHogSurveysIntegration, PostHogFake> {
         val config =
             PostHogConfig("test-api-key").apply {
                 cachePreferences = preferences
+                clock?.let { dateProvider = it }
                 surveys = true
                 surveysConfig.surveysDelegate = delegate
             }
@@ -430,6 +433,58 @@ internal class PostHogSurveysEventPayloadTest {
         try {
             relaunched.onSurveysLoaded(listOf(survey))
             assertNull(delegate.shownSurvey)
+        } finally {
+            relaunched.uninstall()
+            preferences.clear()
+        }
+    }
+
+    private class SurveyClock(var now: Long) : PostHogDateProvider {
+        override fun currentDate(): java.util.Date = java.util.Date(now)
+
+        override fun addSecondsToCurrentDate(seconds: Int): java.util.Date = java.util.Date(now + seconds * 1000L)
+
+        override fun currentTimeMillis(): Long = now
+
+        override fun nanoTime(): Long = System.nanoTime()
+    }
+
+    @Test
+    fun `dismissing a survey does not move the wait period`() {
+        assertWaitPeriodRunsFromShow { delegate, display, _ ->
+            assertNotNull(delegate.onSurveyClosed).invoke(display)
+        }
+    }
+
+    @Test
+    fun `submitting a survey does not move the wait period`() {
+        assertWaitPeriodRunsFromShow { delegate, display, postHog ->
+            assertNotNull(delegate.onSurveyResponse).invoke(display, 0, PostHogSurveyResponse.Text("Fine"))
+            assertNotNull(delegate.onSurveyResponse).invoke(display, 1, PostHogSurveyResponse.Text("Done"))
+            assertEquals("survey sent", postHog.event)
+        }
+    }
+
+    // Shows survey-1 with a 7-day wait period, ends it 2 days later, and expects survey-2 to show 8 days after the show
+    private fun assertWaitPeriodRunsFromShow(endSurvey: (RecordingSurveyDelegate, PostHogDisplaySurvey, PostHogFake) -> Unit) {
+        val day = 24 * 60 * 60 * 1000L
+        val clock = SurveyClock(1_735_689_600_000L) // 2025-01-01T00:00:00Z
+        val preferences = PostHogMemoryPreferences()
+        val delegate = RecordingSurveyDelegate()
+        val waitPeriod = SurveyConditions(null, null, null, null, null, 7, null)
+        val (first, firstPostHog) = createIntegration(delegate, preferences, clock)
+        first.onSurveysLoaded(listOf(createSurvey(id = "survey-1").copy(conditions = waitPeriod)))
+        val display = assertNotNull(delegate.shownSurvey)
+        assertNotNull(delegate.onSurveyShown).invoke(display)
+        clock.now += 2 * day
+        endSurvey(delegate, display, firstPostHog)
+        first.uninstall()
+        clock.now += 6 * day
+        delegate.shownSurvey = null
+        val (relaunched, _) = createIntegration(delegate, preferences, clock)
+        try {
+            relaunched.onSurveysLoaded(listOf(createSurvey(id = "survey-2").copy(conditions = waitPeriod)))
+            assertEquals("survey-2", delegate.shownSurvey?.id)
         } finally {
             relaunched.uninstall()
             preferences.clear()
